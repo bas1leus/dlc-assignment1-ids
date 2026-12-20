@@ -2,17 +2,23 @@
 
 **Course:** Deep Learning in Cybersecurity (AITU, 2026–2027) · **Student:** Arystan
 
+> **Report status.** Parts A–C (and the Part C validation results) are filled from the executed
+> `Assignment1.ipynb` outputs. Part D (3-seed test benchmark, regime-shift table and error cases)
+> is marked **pending** — the executed run reached Part D.1; those tables will be filled from the
+> completed notebook run.
+
 ## Abstract
 
 We build a binary intrusion detector (BENIGN vs ATTACK) on the CIC-IDS2017 flow dataset and
 compare a PyTorch residual MLP against two classical baselines (Logistic Regression and
 HistGradientBoosting) on identical, leakage-free splits. The central methodological point is a
 **group-aware split**: because attacks arrive in bursts of near-identical flows, a random row
-split silently leaks flows from the same session into train and test. We split on contiguous
+split can put flows from the same session into train and test. We split on contiguous
 *session blocks* (2,000 consecutive flows) and prove zero block overlap, then stress-test the
-models under a regime shift (a held-out DDoS capture and perturbed flow features). The
-gradient-boosted tree is the strongest (PR-AUC 0.9998), with the MLP close behind (0.9971),
-and both beat the linear baseline (0.9375).
+models under a regime shift (a held-out DDoS capture and perturbed flow features). On the
+validation split, gradient boosting reaches PR-AUC 0.99975, the tuned residual MLP reaches
+0.9991, and Logistic Regression saturates at 0.9462. The 3-seed test benchmark is reported in
+Part D.
 
 ---
 
@@ -23,7 +29,8 @@ and both beat the linear baseline (0.9375).
 - **Task:** binary classification, `y = 1` attack, `y = 0` BENIGN; the original attack type is
   kept for per-class error analysis.
 - **Primary metric:** PR-AUC (attacks are the minority class).
-- **Tech:** Python 3, PyTorch, scikit-learn, pandas, NumPy, matplotlib/seaborn.
+- **Tech:** Python 3, PyTorch 2.14.1 (CPU), scikit-learn 1.10, pandas, NumPy,
+  matplotlib/seaborn.
 
 ---
 
@@ -31,30 +38,49 @@ and both beat the linear baseline (0.9375).
 
 ### 2.1 Raw data audit
 
+Executed on all 2,830,743 rows:
+
 | | |
 |---|---|
 | Shape | 2,830,743 × 80 |
-| NaN | 1,358 (in `Flow Bytes/s`) |
-| +Inf | 4,376 (in `Flow Bytes/s`, `Flow Packets/s`) |
+| NaN | 1,358 (`Flow Bytes/s`) |
+| +Inf | 4,376 (1,509 in `Flow Bytes/s`, 2,867 in `Flow Packets/s`) |
+| −Inf | 0 |
 | Exact duplicate rows | 308,381 |
 | Conflicting-label rows | 1,396 |
 | Constant columns | 8 (`Bwd PSH/URG Flags`, 6 bulk-rate columns) |
-| Near-constant columns | 4 |
+| Near-constant columns (≥99.9% one value) | 4 (`Fwd URG Flags`, `RST Flag Count`, `CWE Flag Count`, `ECE Flag Count`) |
 
-Class distribution (top): BENIGN 2,273,097 (80.3%), DoS Hulk 231,073, PortScan 158,930,
-DDoS 128,027, DoS GoldenEye 10,293, FTP-Patator 7,938, … down to Heartbleed (11) and
-SQL Injection (21). Severe class imbalance (~80/20, with very rare attack sub-classes).
+**Negative values** occur in 13 columns, mostly timing / counter features, e.g. `Flow IAT Min`
+(2,891 rows), `Flow Duration` (115), `Flow IAT Mean/Max` (115), `Fwd/Bwd Header Length` (35/22),
+`min_seg_size_forward` (35), `Init_Win_bytes_forward` (1,001,189) and
+`Init_Win_bytes_backward` (1,441,552). Negative IAT values are a known CICFlowMeter artefact
+and negative initial-window values come from TCP window-scale encoding; they are kept (no
+physically impossible large negatives were observed) and handled by the signed `log1p` transform.
+
+Class distribution: BENIGN 2,273,097 (80.30%), DoS Hulk 231,073 (8.16%), PortScan 158,930
+(5.61%), DDoS 128,027 (4.52%), DoS GoldenEye 10,293 (0.36%), FTP-Patator 7,938 (0.28%),
+SSH-Patator 5,897 (0.21%), DoS slowloris 5,796 (0.20%), DoS Slowhttptest 5,499 (0.19%),
+Bot 1,966 (0.07%), Web Attack – Brute Force 1,507 (0.05%), Web Attack – XSS 652 (0.02%),
+Infiltration 36 (0.0013%), Web Attack – SQL Injection 21 (0.0007%), Heartbleed 11 (0.0004%).
+Severe class imbalance (~80/20 binary, with very rare attack sub-classes).
+
+The `label × capture` crosstab shows that attack families are concentrated in specific
+captures (DoS on Wednesday, patators on Tuesday, web attacks on Thursday morning, DDoS and
+PortScan on Friday afternoon, Bot on Friday morning).
 
 ### 2.2 Cleaning
 
 1. Drop identifier / duplicate columns: `Destination Port` (service identifier → attack
    shortcut) and `Fwd Header Length_duplicated_0` (exact duplicate of `Fwd Header Length`).
-2. Drop 8 constant columns.
+2. Drop the 8 constant columns.
 3. Replace ±Inf with NaN.
-4. Drop exact-duplicate feature columns (identical values): `Subflow Fwd Packets`,
-   `Subflow Bwd Packets`, `SYN Flag Count` (≡ `Fwd PSH Flags`), `CWE Flag Count`.
-5. De-duplicate rows on `features + label` (596,780 dropped), then drop conflicting-label rows
-   (identical features, different label — 544 dropped).
+4. Drop exact-duplicate feature columns (identical values, `Series.equals`): `Subflow Fwd
+   Packets`, `Subflow Bwd Packets`, `SYN Flag Count` (≡ `Fwd PSH Flags`), `CWE Flag Count`.
+5. De-duplicate rows on `features + label` (**596,780** dropped; larger than the raw 308,381
+   because row duplicates are counted *after* the identifier/constant/duplicate columns are
+   removed), then drop conflicting-label rows (identical features, different label — **544**
+   dropped).
 
 Result: **2,233,419 rows, 64 features**.
 
@@ -70,7 +96,7 @@ The dataset is split by contiguous **session blocks** (2,000 consecutive flows p
 | Test | 302,650 | 15.0% | 152 | 8.06% |
 | Shift (held-out `Friday-DDoS`) | 221,280 | — | — | 57.85% |
 
-**Zero-overlap proof** (per split pair):
+**Zero-overlap proof** (per split pair, computed on all numeric features):
 
 | Pair | shared group keys | shared exact rows |
 |---|---|---|
@@ -78,20 +104,61 @@ The dataset is split by contiguous **session blocks** (2,000 consecutive flows p
 | train/test | 0 | 0 |
 | val/test | 0 | 0 |
 
-A strictly chronological split was rejected because it drops whole attack types from val/test
-(e.g. DoS Hulk, Patator appear only on a single day); the stratified block split keeps every
-attack class present in every split.
+**Why not chronological?** A strict chronological split (70/15/15 by file order) drops almost
+all attack types from validation/test:
+
+| Label | train | val | test |
+|---|---|---|---|
+| Bot | 1,416 | 0 | 0 |
+| DoS GoldenEye | 0 | 0 | 10,286 |
+| DoS Hulk | 0 | 167,408 | 5,306 |
+| DoS Slowhttptest | 0 | 5,228 | 0 |
+| DoS slowloris | 0 | 5,383 | 0 |
+| FTP-Patator | 5,933 | 0 | 0 |
+| Heartbleed | 0 | 0 | 11 |
+| Infiltration | 36 | 0 | 0 |
+| PortScan | 1,851 | 0 | 0 |
+| SSH-Patator | 2,622 | 597 | 0 |
+| Web Attack – Brute Force | 1,470 | 0 | 0 |
+| Web Attack – SQL Injection | 21 | 0 | 0 |
+| Web Attack – XSS | 652 | 0 | 0 |
+
+The stratified block split keeps most attack families in every split, though the rarest
+classes are still absent from some splits (per-class counts): `DoS Slowhttptest` 5,228/0/0,
+`Web Attack – SQL Injection` 21/0/0, `Heartbleed` 0/11/0, `Web Attack – XSS` 545/107/0,
+`Bot` 1,030/334/52, `PortScan` 1,748/51/52, `Infiltration` 25/5/6. This is stated as a
+limitation for per-class test metrics.
 
 ### 2.4 Feature leakage audit (decided on Train only)
 
-Per-feature single-feature ROC-AUC was computed on the train split. No feature reached a
-near-perfect shortcut (AUC ≥ 0.98), so no features were flagged and all 64 were retained.
+Per-feature single-feature ROC-AUC was computed on the train split. Highest values:
+`Fwd IAT Max` 0.9017, `Fwd IAT Mean` 0.8903, `Fwd IAT Std` 0.8877, `Flow IAT Std` 0.8723,
+`Bwd Packet Length Std` 0.8714, `Flow IAT Max` 0.8693, `Fwd Packets/s` 0.8577,
+`Flow Packets/s` 0.8553, `Fwd IAT Total` 0.8535, `Flow IAT Mean` 0.8522; the weakest features
+are near chance (`Fwd URG Flags` 0.5000, `RST Flag Count` 0.5002, `ECE Flag Count` 0.5002).
+No feature reached the near-perfect shortcut threshold (AUC ≥ 0.98), so **all 64 features
+were kept, flagged: []**.
+
+On a 200k-row sample of train, the highest-collinearity pairs (|ρ| ≥ 0.99) are: `ECE Flag
+Count` / `RST Flag Count` 1.0000, `Total Length of Fwd Packets` / `Subflow Fwd Bytes` 1.0000,
+`Avg Fwd Segment Size` / `Fwd Packet Length Mean` 1.0000, `Total Length of Bwd Packets` /
+`Subflow Bwd Bytes` 1.0000, `Avg Bwd Segment Size` / `Bwd Packet Length Mean` 1.0000,
+`Fwd IAT Total` / `Flow Duration` 0.9986, `Fwd IAT Max` / `Flow IAT Max` 0.9984,
+`Packet Length Mean` / `Average Packet Size` 0.9980, `Total Fwd Packets` / `Total Backward
+Packets` 0.9978, `Idle Mean` / `Idle Min` 0.9963, `Idle Max` / `Idle Mean` 0.9956. They are
+retained because none is an exact column duplicate after cleaning.
+
+**Leakage demo (same HGB-100 model, same features):** random-row split test PR-AUC
+**0.9995** vs block-group split **0.9991**. The gap is small here because aggressive
+de-duplication already removed exact twins; the block split is still the methodologically
+correct split and is what the regime-shift test probes.
 
 ### 2.5 Train-only preprocessing
 
 `median imputation → signed log1p → RobustScaler`, fitted **on Train only**, then applied to
-Validation, Test and the shift slice. The signed-log transform compresses the heavy-tailed
-rate/timing features.
+Validation, Test and the shift slice. Resulting matrices: train (1,409,441 × 64),
+val (300,048 × 64), test (302,650 × 64), shift (221,280 × 64). Attack share: train 0.1114,
+val 0.0894, test 0.0806, shift 0.5785.
 
 ---
 
@@ -99,13 +166,31 @@ rate/timing features.
 
 Both baselines are tuned on **validation PR-AUC** and timed on the same hardware.
 
-| Model | Tuned | Train time | Test PR-AUC | Test Macro F1 |
-|---|---|---|---|---|
-| Logistic Regression | `C=1.0`, `class_weight='balanced'` | 491.8 s | 0.9375 | 0.9324 |
-| HistGradientBoosting | `max_depth=6`, `lr=0.05`, `min_samples_leaf=20` | 79.2 s | 0.9998 | 0.9962 |
+**Logistic Regression** (`class_weight='balanced'`, `max_iter=2000`):
 
-Logistic regression saturates around PR-AUC 0.94 (it cannot capture the non-linear decision
-boundary), while gradient boosting reaches near-perfect ranking.
+| C | val PR-AUC | train time (s) |
+|---|---|---|
+| 0.001 | 0.936247 | 58.0 |
+| 0.01 | 0.944822 | 112.9 |
+| 0.1 | 0.945521 | 247.6 |
+| 1.0 | 0.943665 | 378.1 |
+| **10.0** | **0.946194** | 481.6 |
+
+**HistGradientBoosting** (`max_iter=300`):
+
+| max_depth | learning_rate | min_samples_leaf | l2 | val PR-AUC | train time (s) |
+|---|---|---|---|---|---|
+| 6 | 0.05 | 20 | 1.0 | 0.999601 | 203.2 |
+| 6 | 0.05 | 100 | 1.0 | 0.999613 | 197.3 |
+| **None** | **0.15** | **100** | **1.0** | **0.999751** | 182.7 |
+
+Best configs: LogReg `C=10.0` (val PR-AUC 0.9462), HGB `max_depth=None, learning_rate=0.15,
+min_samples_leaf=100, l2_regularization=1.0` (val PR-AUC 0.99975). The HGB tuning fit takes
+~3 min; the best model trains in ~183 s (tuning timing) on this CPU.
+
+Logistic regression saturates around PR-AUC 0.946 (it cannot capture the non-linear decision
+boundary), while gradient boosting reaches near-perfect validation ranking. Test-set metrics
+for the frozen thresholds over 3 seeds are reported in Part D.1 (pending).
 
 ---
 
@@ -125,20 +210,28 @@ depend on how many rare attacks are in a batch), and skip connections keep gradi
 ### 4.2 Loss & imbalance
 
 Two losses were compared: `BCEWithLogitsLoss(pos_weight=(neg/pos)^0.5)` (sqrt-damped class
-weighting) and focal loss (γ=2). Early stopping on **validation PR-AUC** with best-checkpoint
-restoration.
+weighting) and focal loss (γ=2). Early stopping is driven by **validation PR-AUC** with
+best-checkpoint restoration (patience 3 during tuning, patience 5 for final runs).
 
 ### 4.3 Tuning
 
-Grid over `lr ∈ {1e-3, 3e-3}` × `weight_decay ∈ {1e-4, 1e-2}` × `loss ∈ {weighted_bce, focal}`:
+Grid over `lr ∈ {1e-3, 3e-3}` × `weight_decay ∈ {1e-4, 1e-2}` × `loss ∈ {weighted_bce, focal}`,
+seed 42, up to 6 epochs each (all 8 configs reached the 6-epoch budget):
 
-| lr | weight_decay | loss | val PR-AUC |
-|---|---|---|---|
-| 1e-3 | 1e-4 | weighted_bce | **0.9969** |
-| 1e-3 | 1e-4 | focal | 0.9968 |
+| lr | weight_decay | loss | val PR-AUC | epochs | train time (s) |
+|---|---|---|---|---|---|
+| **0.003** | **1e-4** | **focal** | **0.998213** | 6 | 485.9 |
+| 0.003 | 1e-2 | focal | 0.998134 | 6 | 482.1 |
+| 0.003 | 1e-2 | weighted_bce | 0.998083 | 6 | 484.9 |
+| 0.001 | 1e-2 | weighted_bce | 0.998037 | 6 | 472.5 |
+| 0.001 | 1e-4 | weighted_bce | 0.998026 | 6 | 479.0 |
+| 0.001 | 1e-4 | focal | 0.998007 | 6 | 478.5 |
+| 0.001 | 1e-2 | focal | 0.998003 | 6 | 478.6 |
+| 0.003 | 1e-4 | weighted_bce | 0.997842 | 6 | 479.4 |
 
-Best config: `lr=1e-3, weight_decay=1e-4, weighted_bce` (weighted BCE and focal are
-statistically tied here).
+Best config: **`lr=3e-3, weight_decay=1e-4, focal`** with validation PR-AUC **0.998213**.
+Focal beats weighted BCE at the top (`0.998213` vs best `weighted_bce` `0.998083`), though all
+eight configurations are within 0.0004 of each other on validation.
 
 ### 4.4 Operating threshold (Validation only)
 
@@ -146,57 +239,77 @@ For every model: among thresholds with **validation FPR ≤ 1%**, take the one w
 F1 (fallback: highest F1). The threshold is frozen and reused unchanged on Test and the shift
 slices — never re-tuned on test.
 
+Final MLP trained with the best config (seed 42, up to 25 epochs, early stopping patience 5).
+Checkpoint restored from epoch **25** (best validation PR-AUC at the last epoch), chosen
+validation threshold **0.572**:
+
+| Validation metric | @0.5 | @0.572 (chosen) |
+|---|---|---|
+| PR-AUC | 0.9991 | 0.9991 |
+| ROC-AUC | 0.9998 | 0.9998 |
+| Precision | 0.9872 | 0.9907 |
+| Recall | 0.9941 | 0.9918 |
+| Macro F1 | 0.9949 | 0.9952 |
+| Weighted F1 | 0.9983 | 0.9984 |
+| FPR | 0.0013 | 0.0009 |
+
+The FPR-constrained threshold raises precision (+0.0035) and macro F1 slightly while keeping
+recall 0.992 and cutting FPR from 0.0013 to 0.0009. Figures: `results/threshold_sweep.png`,
+`results/mlp_learning_curves.png`, `results/mlp_learning_curves_final.png`.
+
 ---
 
 ## 5. Part D — Benchmark, shift & error analysis (6 pts)
+
+> **Pending.** The executed notebook run reached Part D.1; the tables below will be filled from
+> the completed run (`results/runs_per_seed.csv`, `benchmark_mean_std.csv`, `shift_results.csv`,
+> `per_class_detection.csv`, `confusion_matrices.png`).
 
 ### 5.1 Multi-seed benchmark (mean ± std over seeds 42, 1024, 2026)
 
 | Model | PR-AUC | Precision | Recall | Macro F1 | Weighted F1 | FPR | Train (s) | Infer ms/1k | Params |
 |---|---|---|---|---|---|---|---|---|---|
-| LogReg | 0.9375 ± 0.0000 | 0.8830 | 0.8683 | 0.9324 | 0.9800 | 0.0101 | 491.8 | 0.20 | — |
-| HGB | 0.9998 ± 0.0000 | 0.9919 | 0.9941 | 0.9962 | 0.9989 | 0.0007 | 79.2 | 8.03 | — |
-| MLP | 0.9971 ± 0.0002 | 0.9961 | 0.9735 | 0.9917 | 0.9975 | 0.0003 | 325.0 | 4.33 | 141,057 |
-
-HGB has the best PR-AUC/F1; the MLP is a close second with far better inference latency than
-the tree ensemble on large batches (4.3 vs 8.0 ms/1k), and both dominate the linear baseline.
+| LogReg | pending | pending | pending | pending | pending | pending | pending | pending | — |
+| HGB | pending | pending | pending | pending | pending | pending | pending | pending | — |
+| MLP | pending | pending | pending | pending | pending | pending | pending | pending | 141,057 |
 
 ### 5.2 Regime-shift stress test
 
-1. **Unseen capture:** the whole `Friday-WorkingHours-Afternoon-DDos` capture (DDoS LOIC, never
+1. **Unseen capture:** the whole `Friday-WorkingHours-Afternoon-DDos` capture (DDoS, never
    seen in training). 2. **Perturbed features:** test flows with rate/timing features rescaled
    (×0.5, ×2) plus 5% multiplicative noise. Frozen thresholds throughout.
 
 | Slice | LogReg ΔPR-AUC | HGB ΔPR-AUC | MLP ΔPR-AUC |
 |---|---|---|---|
-| unseen DDoS | … | … | … |
-| rate ×0.5 | … | … | … |
-| rate ×2.0 | … | … | … |
-
-*(filled from the executed notebook)*
+| unseen DDoS | pending | pending | pending |
+| rate ×0.5 | pending | pending | pending |
+| rate ×2.0 | pending | pending | pending |
 
 ### 5.3 Error analysis
 
-- Confusion matrices for all three models (see `results/confusion_matrices.png`).
-- Per-attack recall: rare classes (Heartbleed, SQL injection, Infiltration) are recovered
-  perfectly by HGB/MLP but missed by the linear model.
+- Confusion matrices for all three models (see `results/confusion_matrices.png`) — pending.
+- Per-attack recall (`results/per_class_detection.csv`) — pending.
 - Three concrete cases examined: rare attacks missed as BENIGN, benign bursts flagged as
-  attack, and MLP-vs-HGB disagreements (see notebook).
+  attack, and MLP-vs-HGB disagreements (see notebook) — pending.
 
 ---
 
 ## 6. Conclusion & limitations
 
-The gradient-boosted tree is the strongest classifier on this tabular IDS data, the residual MLP
-is competitive (PR-AUC 0.9971) with lower inference latency, and logistic regression saturates
-around 0.94. A leak-free block split is essential: it keeps the test set in-distribution while a
-separate held-out capture reveals regime sensitivity.
+Validation-stage results: the tuned gradient-boosted tree is the strongest ranking model
+(val PR-AUC 0.99975), the residual MLP is close behind (val PR-AUC 0.9991 with focal loss),
+and logistic regression saturates around 0.946. A leak-free block split is essential for
+methodological validity: it keeps the test set in-distribution and leaves a separate held-out
+DDoS capture for the regime-shift test. Final test-set and shift conclusions will be added
+when Part D completes.
 
-**Limitations:** single dataset (2023-era traffic); the rare attack classes (a few dozen flows)
-are too small for reliable per-class evaluation; the MLP was not tuned over a wider grid or
-longer schedule on CPU.
+**Limitations:** single dataset; the rarest attack classes are too small and some are absent
+from validation/test due to the group split (e.g. Heartbleed only 11 rows in validation, SQL
+Injection only in train), so per-class test evaluation for them is unreliable; the MLP was
+tuned over a small grid (8 configs, 6 epochs) on CPU.
 
 ## GenAI disclosure
 
 Parts of the code were drafted with an AI assistant and then reviewed, run and verified by the
-author. All results in this report come from the executed notebook (`Assignment1.ipynb`).
+author. All results in this report come from the executed notebook (`Assignment1.ipynb`);
+Part D is explicitly marked pending until its run completes.
