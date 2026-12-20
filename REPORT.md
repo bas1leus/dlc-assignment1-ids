@@ -69,6 +69,10 @@ The `label × capture` crosstab shows that attack families are concentrated in s
 captures (DoS on Wednesday, patators on Tuesday, web attacks on Thursday morning, DDoS and
 PortScan on Friday afternoon, Bot on Friday morning).
 
+![Raw class counts (log scale)](results/class_counts.png)
+
+*Figure 1 — Raw class counts on a log scale (Part A.1 audit).*
+
 ### 2.2 Cleaning
 
 1. Drop identifier / duplicate columns: `Destination Port` (service identifier → attack
@@ -234,6 +238,11 @@ Best config: **`lr=3e-3, weight_decay=1e-4, focal`** with validation PR-AUC **0.
 Focal beats weighted BCE at the top (`0.998213` vs best `weighted_bce` `0.998083`), though all
 eight configurations are within 0.0004 of each other on validation.
 
+![Learning curves of the best tuning run](results/mlp_learning_curves.png)
+
+*Figure 2 — Tuning run of the best config (6 epochs): train/validation loss and validation
+PR-AUC (the early-stopping signal).*
+
 ### 4.4 Operating threshold (Validation only)
 
 For every model: among thresholds with **validation FPR ≤ 1%**, take the one with the highest
@@ -257,6 +266,16 @@ validation threshold **0.572**:
 The FPR-constrained threshold raises precision (+0.0035) and macro F1 slightly while keeping
 recall 0.992 and cutting FPR from 0.0013 to 0.0009. Figures: `results/threshold_sweep.png`,
 `results/mlp_learning_curves.png`, `results/mlp_learning_curves_final.png`.
+
+![Validation threshold sweep](results/threshold_sweep.png)
+
+*Figure 3 — Validation threshold sweep for the final MLP (seed 42): precision, recall and FPR
+vs threshold, with the chosen threshold 0.572 (FPR ≤ 1% and max F1).*
+
+![Final MLP learning curves](results/mlp_learning_curves_final.png)
+
+*Figure 4 — Final MLP (seed 42) over 25 epochs; the restored checkpoint is the last epoch
+(validation PR-AUC keeps improving to 0.9991).*
 
 ---
 
