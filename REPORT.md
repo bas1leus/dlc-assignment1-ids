@@ -2,10 +2,9 @@
 
 **Course:** Deep Learning in Cybersecurity (AITU, 2026–2027) · **Student:** Arystan
 
-> **Report status.** Parts A–C (and the Part C validation results) are filled from the executed
-> `Assignment1.ipynb` outputs. Part D (3-seed test benchmark, regime-shift table and error cases)
-> is marked **pending** — the pasted execution covers Parts A–C, while Part D.1–D.3 have no
-> outputs yet; those tables will be filled from the completed notebook run.
+> **Report status.** Parts A–C and the Part D.1 multi-seed test benchmark are filled from the
+> executed `Assignment1.ipynb` outputs. Part D.2 (regime shift) and Part D.3 (error analysis)
+> are marked **pending** — their tables will be filled from the completed notebook outputs.
 
 ## Abstract
 
@@ -16,9 +15,9 @@ HistGradientBoosting) on identical, leakage-free splits. The central methodologi
 split can put flows from the same session into train and test. We split on contiguous
 *session blocks* (2,000 consecutive flows) and prove zero block overlap, then stress-test the
 models under a regime shift (a held-out DDoS capture and perturbed flow features). On the
-validation split, gradient boosting reaches PR-AUC 0.99975, the tuned residual MLP reaches
-0.9991, and Logistic Regression saturates at 0.9462. The 3-seed test benchmark is reported in
-Part D.
+held-out test split (mean over 3 seeds), gradient boosting is the strongest
+(PR-AUC 0.9998 ± 0.0000), the tuned residual MLP is close behind (0.9984 ± 0.0001), and
+Logistic Regression saturates at 0.9375.
 
 ---
 
@@ -195,7 +194,7 @@ min_samples_leaf=100, l2_regularization=1.0` (val PR-AUC 0.99975). The HGB tunin
 
 Logistic regression saturates around PR-AUC 0.946 (it cannot capture the non-linear decision
 boundary), while gradient boosting reaches near-perfect validation ranking. Test-set metrics
-for the frozen thresholds over 3 seeds are reported in Part D.1 (pending).
+for the frozen thresholds over 3 seeds are reported in Part D.1.
 
 ---
 
@@ -281,17 +280,28 @@ vs threshold, with the chosen threshold 0.572 (FPR ≤ 1% and max F1).*
 
 ## 5. Part D — Benchmark, shift & error analysis (6 pts)
 
-> **Pending.** The executed notebook run reached Part D.1; the tables below will be filled from
-> the completed run (`results/runs_per_seed.csv`, `benchmark_mean_std.csv`, `shift_results.csv`,
+> **Pending: §5.2 and §5.3.** The benchmark below is filled from the executed run
+> (`results/runs_per_seed.csv`, `benchmark_mean_std.csv`). The regime-shift and error-analysis
+> tables will be filled from the same run (`results/shift_results.csv`,
 > `per_class_detection.csv`, `confusion_matrices.png`).
 
 ### 5.1 Multi-seed benchmark (mean ± std over seeds 42, 1024, 2026)
 
 | Model | PR-AUC | Precision | Recall | Macro F1 | Weighted F1 | FPR | Train (s) | Infer ms/1k | Params |
 |---|---|---|---|---|---|---|---|---|---|
-| LogReg | pending | pending | pending | pending | pending | pending | pending | pending | — |
-| HGB | pending | pending | pending | pending | pending | pending | pending | pending | — |
-| MLP | pending | pending | pending | pending | pending | pending | pending | pending | 141,057 |
+| LogReg | 0.9375 ± 0.0000 | 0.8886 ± 0.0000 | 0.8482 ± 0.0000 | 0.9283 ± 0.0000 | 0.9790 ± 0.0000 | 0.0093 ± 0.0000 | 468.3 ± 8.2 | 0.7 ± 0.2 | — |
+| HGB | **0.9998 ± 0.0000** | **0.9911 ± 0.0014** | **0.9970 ± 0.0015** | **0.9968 ± 0.0008** | **0.9990 ± 0.0002** | 0.0008 ± 0.0001 | 154.8 ± 18.1 | 26.5 ± 2.6 | — |
+| MLP | 0.9984 ± 0.0001 | 0.9868 ± 0.0018 | 0.9884 ± 0.0058 | 0.9932 ± 0.0020 | 0.9980 ± 0.0006 | 0.0012 ± 0.0002 | 1748.2 ± 418.2 | 7.8 ± 0.4 | 141,057 |
+
+Frozen validation thresholds (mean over seeds): LogReg 0.8918, HGB 0.3165 ± 0.0383,
+MLP 0.5648 ± 0.0063. Per-seed rows: `results/runs_per_seed.csv`.
+
+HGB is the strongest classifier on the held-out test set (PR-AUC 0.9998, macro F1 0.9968),
+with the MLP close behind (0.9984 / 0.9932); both clearly beat the linear baseline
+(0.9375 / 0.9283). HGB also has the lowest FPR (0.0008, vs MLP 0.0012 and LogReg 0.0093).
+The MLP is ~3.4× faster than HGB at inference on large batches (7.8 vs 26.5 ms/1k), while HGB is
+~11× cheaper to train (155 s vs 1748 s per seed on CPU). LogReg is fastest to score
+(0.7 ms/1k) but its recall (0.8482) lags far behind.
 
 ### 5.2 Regime-shift stress test
 
@@ -316,12 +326,12 @@ vs threshold, with the chosen threshold 0.572 (FPR ≤ 1% and max F1).*
 
 ## 6. Conclusion & limitations
 
-Validation-stage results: the tuned gradient-boosted tree is the strongest ranking model
-(val PR-AUC 0.99975), the residual MLP is close behind (val PR-AUC 0.9991 with focal loss),
-and logistic regression saturates around 0.946. A leak-free block split is essential for
-methodological validity: it keeps the test set in-distribution and leaves a separate held-out
-DDoS capture for the regime-shift test. Final test-set and shift conclusions will be added
-when Part D completes.
+Test-set results (3 seeds): the tuned gradient-boosted tree is the strongest model
+(PR-AUC 0.9998, macro F1 0.9968), the residual MLP is close behind (PR-AUC 0.9984,
+macro F1 0.9932) with ~3.4× faster batch inference, and logistic regression saturates around
+0.9375. A leak-free block split is essential for methodological validity: it keeps the test set
+in-distribution and leaves a separate held-out DDoS capture for the regime-shift test.
+Shift and error-analysis conclusions will be added from the same executed run.
 
 **Limitations:** single dataset; the rarest attack classes are too small and some are absent
 from validation/test due to the group split (e.g. Heartbleed only 11 rows in validation, SQL
@@ -332,4 +342,4 @@ tuned over a small grid (8 configs, 6 epochs) on CPU.
 
 Parts of the code were drafted with an AI assistant and then reviewed, run and verified by the
 author. All results in this report come from the executed notebook (`Assignment1.ipynb`);
-Part D is explicitly marked pending until its run completes.
+Part D.2–D.3 are marked pending until their outputs are added.
