@@ -2,9 +2,8 @@
 
 **Course:** Deep Learning in Cybersecurity (AITU, 2026–2027) · **Student:** Arystan
 
-> **Report status.** Parts A–C and the Part D.1 multi-seed test benchmark are filled from the
-> executed `Assignment1.ipynb` outputs. Part D.2 (regime shift) and Part D.3 (error analysis)
-> are marked **pending** — their tables will be filled from the completed notebook outputs.
+> **Report status.** Complete: Parts A–D are filled from the executed `Assignment1.ipynb`
+> outputs (3-seed benchmark, regime shift and error analysis included).
 
 ## Abstract
 
@@ -280,9 +279,8 @@ vs threshold, with the chosen threshold 0.572 (FPR ≤ 1% and max F1).*
 
 ## 5. Part D — Benchmark, shift & error analysis (6 pts)
 
-> **Status.** §5.1 (benchmark) and §5.2 (regime shift) are filled from the executed run.
-> §5.3 is filled except the MLP-vs-HGB disagreement crosstab (Case 3), which is pending.
-> Source files: `results/runs_per_seed.csv`, `benchmark_mean_std.csv`, `shift_results.csv`,
+> **Status.** All sections are filled from the executed notebook run. Source files:
+> `results/runs_per_seed.csv`, `benchmark_mean_std.csv`, `shift_results.csv`,
 > `per_class_detection.csv`, `confusion_matrices.png`.
 
 ### 5.1 Multi-seed benchmark (mean ± std over seeds 42, 1024, 2026)
@@ -385,8 +383,25 @@ overall PR-AUC hides a per-class failure on non-DoS attacks. HGB detects almost 
 highest-scoring benign flows against train benign/attack medians (Part D.3, Case 2) to show
 which flow features drive these false positives.
 
-**Case 3 — MLP and HGB disagree.** Pending: the label × "who is right" crosstab and feature
-profiles are produced in the notebook (Part D.3, Case 3) and will be added here.
+**Case 3 — MLP and HGB disagree.** The two non-linear models disagree on only **408 of 302,650
+test flows (0.135%)**. HGB is right in 327 of those cases (80.1%), the MLP in 81 (19.9%):
+
+| Label | HGB right | MLP right |
+|---|---|---|
+| BENIGN | 160 | 62 |
+| Bot | 8 | 0 |
+| DoS GoldenEye | 23 | 18 |
+| DoS Hulk | 79 | 0 |
+| DoS slowloris | 46 | 0 |
+| SSH-Patator | 4 | 0 |
+| Web Attack – Brute Force | 7 | 1 |
+| **Total** | **327** | **81** |
+
+Most disagreements are attacks that the MLP calls BENIGN but HGB catches (79 DoS Hulk,
+46 DoS slowloris, 23 DoS GoldenEye, 8 Bot, 7 Brute Force, 4 SSH-Patator), which mirrors the
+per-class recall gap. The MLP's unique wins are 62 benign flows that HGB flags as attacks,
+18 DoS GoldenEye and 1 Brute Force. The notebook profiles these disagreement groups against
+train benign/attack feature medians (Part D.3, Case 3).
 
 ---
 
@@ -413,5 +428,4 @@ tuned over a small grid (8 configs, 6 epochs) on CPU.
 ## GenAI disclosure
 
 Parts of the code were drafted with an AI assistant and then reviewed, run and verified by the
-author. All results in this report come from the executed notebook (`Assignment1.ipynb`);
-only the Part D.3 Case-3 disagreement crosstab is still pending.
+author. All results in this report come from the executed notebook (`Assignment1.ipynb`).
