@@ -113,6 +113,12 @@ main["split"] = group_split(main, seed=42)
 print("rows per split:", main.split.value_counts().to_dict(), "| shift slice:", len(shift_df))
 print("blocks per split:", main.groupby("split")["block"].nunique().to_dict())""")
 
+code("""# why not a strict chronological split? it drops whole attack types from val/test
+chrono = chronological_split(main)
+ct = pd.crosstab(main["label"], chrono).reindex(columns=["train","val","test"]).fillna(0)
+display(ct[(ct == 0).any(axis=1)])
+print("=> chronological cuts drop whole attack types from val/test, so we keep the stratified block split.")""")
+
 md("### Zero-overlap proof and class-distribution shift")
 
 code("""num_feats = feature_columns(main)
@@ -209,7 +215,16 @@ ax.axvline(0.5, c="grey", ls=":", label="naive 0.5"); ax.axvline(thr42, c="k", l
 ax.set_xlabel("threshold"); ax.legend(); ax.set_title("Validation threshold sweep (MLP, seed 42)")
 plt.tight_layout(); plt.savefig(OUT / "threshold_sweep.png", dpi=120); plt.show()
 print("val metrics @0.5 :", {k: round(v,4) for k,v in binary_metrics(Y["val"], p_val, 0.5).items() if isinstance(v, float)})
-print(f"val metrics @{thr42:.3f}:", {k: round(v,4) for k,v in binary_metrics(Y["val"], p_val, thr42).items() if isinstance(v, float)})""")
+print(f"val metrics @{thr42:.3f}:", {k: round(v,4) for k,v in binary_metrics(Y["val"], p_val, thr42).items() if isinstance(v, float)})
+
+# final-run learning curves (seed 42)
+hf = pd.DataFrame(hist42)
+fig, ax = plt.subplots(1, 2, figsize=(11, 3.6))
+hf.plot(x="epoch", y=["train_loss","val_loss"], ax=ax[0], marker="o"); ax[0].set_title("Final MLP (seed 42): loss")
+hf.plot(x="epoch", y="val_PR-AUC", ax=ax[1], marker="o", color="C2"); ax[1].set_title("Final MLP: validation PR-AUC")
+be = int(hf.loc[hf["val_PR-AUC"].idxmax(), "epoch"]); [a.axvline(be, ls="--", c="grey") for a in ax]
+plt.tight_layout(); plt.savefig(OUT / "mlp_learning_curves_final.png", dpi=120); plt.show()
+print("restored checkpoint from epoch", be)""")
 
 md("## Part D.1 — Multi-seed benchmark on the held-out Test set")
 
@@ -275,26 +290,44 @@ per_class = pd.concat({n: per_attack_recall(LAB["test"], store[(n,42)]["P"]["tes
 per_class["support"] = LAB["test"].value_counts()
 display(per_class.sort_values("support")); per_class.to_csv(OUT / "per_class_detection.csv")""")
 
-code("""pm, ph = store[("MLP", 42)], store[("HGB", 42)]
-pred_m = pm["P"]["test"] >= pm["thr"]; pred_h = ph["P"]["test"] >= ph["thr"]
-lab = LAB["test"].to_numpy()
+code("""# helper: how an error case looks vs the TRAIN distribution (scaled space)
+Xtr_df = pd.DataFrame(X["train"], columns=FEATS)
+ben_med = Xtr_df[Y["train"] == 0].median(); att_med = Xtr_df[Y["train"] == 1].median()
+def profile(rows_idx, top=8):
+    Z = pd.DataFrame(X["test"][rows_idx], columns=FEATS).median()
+    d = pd.DataFrame({"case": Z, "benign_median": ben_med, "attack_median": att_med})
+    d["dist_to_benign"] = (d.case - d.benign_median).abs(); d["dist_to_attack"] = (d.case - d.attack_median).abs()
+    return d.sort_values("dist_to_benign", ascending=False).head(top).round(3)
 
-# Case 1: rare attacks missed
-support = pd.Series(lab).value_counts()
+pm, ph = store[("MLP", 42)], store[("HGB", 42)]
+pred_m = pm["P"]["test"] >= pm["thr"]; pred_h = ph["P"]["test"] >= ph["thr"]
+lab = LAB["test"].to_numpy()""")
+
+md("### Case 1 — Rare / low-support attacks missed as BENIGN")
+
+code("""support = pd.Series(lab).value_counts()
 rare = [c for c in support.index if c != "BENIGN" and support[c] < 0.01 * (Y["test"] == 1).sum()]
 for c in rare:
-    missed_m = int(((lab == c) & ~pred_m).sum()); missed_h = int(((lab == c) & ~pred_h).sum())
-    print(f"{c}: support {support[c]}, MLP missed {missed_m}, HGB missed {missed_h}")
+    idx = np.where((lab == c) & ~pred_m)[0]
+    print(f"{c}: support {support[c]}, MLP missed {len(idx)}, HGB missed {int(((lab == c) & ~pred_h).sum())}")
+    if len(idx): display(profile(idx))""")
 
-# Case 2: benign false positives
-fp_idx = np.where((Y["test"] == 0) & pred_m)[0]
-print(f"MLP false positives: {len(fp_idx)}  (HGB: {int(((Y['test']==0) & pred_h).sum())})")
+md("### Case 2 — Benign flows that cause false alarms (highest-scoring benign flows)")
 
-# Case 3: MLP vs HGB disagree
-dis = pd.DataFrame({"label": lab, "mlp": pred_m, "hgb": pred_h})
+code("""fp_idx = np.where((Y["test"] == 0) & pred_m)[0]
+top_fp = fp_idx[np.argsort(-pm["P"]["test"][fp_idx])][:200]
+print(f"MLP false positives: {len(fp_idx)}  (HGB: {int(((Y['test'] == 0) & pred_h).sum())}); profiling top {len(top_fp)}")
+if len(top_fp): display(profile(top_fp))""")
+
+md("### Case 3 — MLP and HGB disagree")
+
+code("""dis = pd.DataFrame({"label": lab, "mlp": pred_m, "hgb": pred_h})
 dis = dis[dis.mlp != dis.hgb]
 dis["who_right"] = np.where(dis.mlp == (dis.label != "BENIGN"), "MLP right", "HGB right")
-display(pd.crosstab(dis.label, dis.who_right))""")
+display(pd.crosstab(dis.label, dis.who_right))
+for who in ["MLP right", "HGB right"]:
+    idx = dis.index[dis.who_right == who].to_numpy()[:300]
+    if len(idx): print(who); display(profile(idx))""")
 
 md("### Optional ablation — drop flagged shortcut features")
 
