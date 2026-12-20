@@ -22,13 +22,18 @@ Logistic Regression saturates at 0.9375.
 
 ## 1. Setup
 
-- **Dataset:** CIC-IDS2017 (Canadian Institute for Cybersecurity, UNB), loaded as Parquet
-  (public mirror). 8 capture files, 2,830,743 flows, 78 flow features + label.
+- **Dataset:** CIC-IDS2017 (Canadian Institute for Cybersecurity, UNB), official page
+  https://www.unb.ca/cic/datasets/ids-2017.html, loaded as Parquet from the public mirror
+  https://huggingface.co/datasets/Ariasyah/cic-ids-2017 (`machine_learning/`). 8 capture files,
+  2,830,743 flows, 78 flow features + label. The Parquet files contain only numeric flow
+  features + `Label`: **Flow ID, source/destination IPs and Timestamp are not present** (so no
+  direct flow/session identifiers leak; `Destination Port` is dropped separately as a service
+  shortcut).
 - **Task:** binary classification, `y = 1` attack, `y = 0` BENIGN; the original attack type is
   kept for per-class error analysis.
 - **Primary metric:** PR-AUC (attacks are the minority class).
 - **Tech:** Python 3, PyTorch 2.14.1 (CPU), scikit-learn 1.10, pandas, NumPy,
-  matplotlib/seaborn.
+  matplotlib/seaborn. Runtime is CPU-only (`GPU False`).
 
 ---
 
@@ -195,6 +200,13 @@ Logistic regression saturates around PR-AUC 0.946 (it cannot capture the non-lin
 boundary), while gradient boosting reaches near-perfect validation ranking. Test-set metrics
 for the frozen thresholds over 3 seeds are reported in Part D.1.
 
+**Implementation details.** HGB uses `max_iter=300` with sklearn's default
+`early_stopping='auto'`, which is enabled at this dataset size (10% of train as internal
+validation, `n_iter_no_change=10`). LogReg uses lbfgs, `max_iter=2000`,
+`class_weight='balanced'`. Train time is fit time only. Inference latency is one prediction
+call over the full 302,650-row test matrix (the MLP predicts internally in batches of 16,384
+rows) on the same CPU runtime.
+
 ---
 
 ## 4. Part C — PyTorch MLP (7 pts)
@@ -203,7 +215,10 @@ for the frozen thresholds over 3 seeds are reported in Part D.1.
 
 `FlowMLP`: `Linear(d→128)+GELU` → 2× pre-norm residual blocks
 `[LayerNorm → Linear(128→256) → GELU → Dropout → Linear(256→128) → Dropout] + skip`
-→ `LayerNorm → Linear(128→1)`. 141,057 trainable parameters.
+→ `LayerNorm → Linear(128→1)`. 141,057 trainable parameters. Width 128, hidden width 256,
+2 residual blocks, **dropout p = 0.1**, training **batch size 4096** (345 optimizer steps per
+epoch on 1,409,441 train rows). Cosine annealing uses `T_max = max_epochs × 345` steps
+(2,070 steps in the 6-epoch tuning runs, 8,625 in the 25-epoch final runs).
 
 **Justified choices.** *Pre-LayerNorm residual:* flow features still span very different ranges
 per attack family after scaling; LayerNorm normalises per sample (unlike BatchNorm it does not
@@ -213,8 +228,9 @@ depend on how many rare attacks are in a batch), and skip connections keep gradi
 ### 4.2 Loss & imbalance
 
 Two losses were compared: `BCEWithLogitsLoss(pos_weight=(neg/pos)^0.5)` (sqrt-damped class
-weighting) and focal loss (γ=2). Early stopping is driven by **validation PR-AUC** with
-best-checkpoint restoration (patience 3 during tuning, patience 5 for final runs).
+weighting) and **focal loss with γ = 2 multiplied by the same sqrt-damped `pos_weight`**
+(i.e. class-weighted focal, no separate α). Early stopping is driven by **validation PR-AUC**
+with best-checkpoint restoration (patience 3 during tuning, patience 5 for final runs).
 
 ### 4.3 Tuning
 
@@ -234,7 +250,8 @@ seed 42, up to 6 epochs each (all 8 configs reached the 6-epoch budget):
 
 Best config: **`lr=3e-3, weight_decay=1e-4, focal`** with validation PR-AUC **0.998213**.
 Focal beats weighted BCE at the top (`0.998213` vs best `weighted_bce` `0.998083`), though all
-eight configurations are within 0.0004 of each other on validation.
+eight configurations are within 0.0004 of each other on validation **and the whole grid was
+tuned on a single seed (42)** — so the loss choice should not be over-interpreted.
 
 ![Learning curves of the best tuning run](results/mlp_learning_curves.png)
 
@@ -307,6 +324,16 @@ The MLP is ~3.4× faster than HGB at inference on large batches (7.8 vs 26.5 ms/
    seen in training). 2. **Perturbed features:** test flows with rate/timing features rescaled
    (×0.5, ×2) plus 5% multiplicative noise. Frozen thresholds throughout.
 
+**Perturbation protocol.** The scaled columns are selected by name and cover all rate/timing
+features: `Flow Bytes/s`, `Flow Packets/s`, `Fwd/Bwd Packets/s`, every `*IAT*` column
+(Flow/Fwd/Bwd IAT mean/std/max/min and totals), `Flow Duration`, and the `Active`/`Idle`
+statistics. They are multiplied by 0.5 or 2.0 in the **raw cleaned feature space**; then every
+feature is multiplied by independent lognormal noise (σ = 0.05, ≈5%) **in both slices**; only
+afterwards is the train-fitted pipeline applied (`median imputation → signed log1p →
+RobustScaler`). Scaling rate columns independently of the counts/durations they derive from
+breaks physical relations between features (e.g. bytes/s ≈ bytes/duration, packet rates vs
+IAT), so this is a deliberately harsh consistency stress test rather than a realistic capture.
+
 **PR-AUC and ΔPR-AUC vs clean test** (mean over seeds 42, 1024, 2026):
 
 | Slice | LogReg PR-AUC (Δ) | HGB PR-AUC (Δ) | MLP PR-AUC (Δ) |
@@ -327,14 +354,18 @@ The MLP is ~3.4× faster than HGB at inference on large batches (7.8 vs 26.5 ms/
 
 Three findings:
 
-1. **The MLP is by far the most robust to feature perturbation.** Under rate/timing rescaling
-   its PR-AUC drops by only 0.0005–0.0006 and recall stays ≥0.983, whereas HGB loses ~0.01
-   PR-AUC and its recall falls to 0.874 (×0.5) / 0.910 (×2.0). LogReg degrades most
-   (ΔPR-AUC −0.0425 / −0.0539) and its FPR jumps to 0.0231 at ×2.0.
-2. **The unseen DDoS capture is the hard regime for all models.** At the frozen thresholds,
-   recall on the held-out capture is only 0.6313 (HGB), 0.5542 (LogReg) and 0.4856 ± 0.1541
-   (MLP, high seed variance), with macro F1 0.7836 / 0.7382 / 0.6921 respectively. FPR stays
-   low (≤0.006), so the models stay conservative but miss 37–51% of the unseen DDoS flows.
+1. **The MLP is the most robust to rate/timing perturbation — but not to the unseen DDoS
+   capture.** Under rate/timing rescaling its PR-AUC drops by only 0.0005–0.0006 and recall
+   stays ≥0.983, whereas HGB loses ~0.01 PR-AUC and its recall falls to 0.874 (×0.5) / 0.910
+   (×2.0). LogReg degrades most (ΔPR-AUC −0.0425 / −0.0539) and its FPR jumps to 0.0231 at
+   ×2.0.
+2. **The unseen DDoS capture is the hard regime for all models.** The held-out capture is DDoS
+   (LOIC): a different attack type from those in train, but the **same DoS family** as DoS
+   Hulk/GoldenEye seen on Wednesday — so this tests regime shift and within-family
+   generalisation, not a wholly new attack family. At the frozen thresholds, recall on the
+   held-out capture is only 0.6313 (HGB), 0.5542 (LogReg) and 0.4856 ± 0.1541 (MLP, high seed
+   variance), with macro F1 0.7836 / 0.7382 / 0.6921 respectively. FPR stays low (≤0.006), so
+   the models stay conservative but miss 37–51% of the unseen DDoS flows.
 3. **LogReg's PR-AUC *increase* on unseen DDoS (+0.0229) is a prevalence artefact, not better
    detection.** The shift slice is 57.85% attacks (vs 8.06% in test), which mechanically raises
    PR-AUC; its recall on that slice is 0.5542, below HGB. Recall/FPR are the meaningful
@@ -378,6 +409,13 @@ overall PR-AUC hides a per-class failure on non-DoS attacks. HGB detects almost 
 (only 3/6 Infiltration and 1/52 Bot missed). The MLP sits between: 50% Infiltration, 82.7% Bot,
 86.8% DoS slowloris and 95.0% Brute Force, which accounts for its 205 FN vs 57 for HGB.
 
+This is the expected failure mode of a **linear boundary** on these families: Bot, PortScan and
+web attacks are separated by non-linear feature interactions (packet-size distributions, flag
+and timing combinations), which a single linear score cannot represent. And
+`class_weight='balanced'` reweights only the **binary** BENIGN/ATTACK prior — it does not
+rebalance attack sub-families, so rare sub-families still contribute very little to the linear
+fit, while DoS Hulk dominates the attack gradient.
+
 **Case 2 — Benign flows causing false alarms.** LogReg raises 2,595 false alarms
 (FPR 0.9326%), the MLP 281 (0.1010%) and HGB only 183 (0.0658%). The notebook profiles the
 highest-scoring benign flows against train benign/attack medians (Part D.3, Case 2) to show
@@ -403,6 +441,15 @@ per-class recall gap. The MLP's unique wins are 62 benign flows that HGB flags a
 18 DoS GoldenEye and 1 Brute Force. The notebook profiles these disagreement groups against
 train benign/attack feature medians (Part D.3, Case 3).
 
+**Why HGB catches these DoS flows that the MLP misses.** In absolute counts the MLP misses
+110/21,695 DoS Hulk vs 31 for HGB, and 47/355 DoS slowloris vs 1. A plausible explanation is
+the **model class, not sample scarcity**: HGB learns axis-aligned thresholds on individual flow
+features (sharp packet-rate / IAT / packet-size cuts), which suits the burst-like DoS patterns,
+whereas the MLP shares one smooth decision boundary across all attack families. Rarity alone
+cannot explain DoS Hulk (128,762 train flows), although it plausibly contributes for slowloris
+(4,095 train flows). This is an interpretation of the error pattern, not a measured causal
+effect.
+
 ---
 
 ## 6. Conclusion & limitations
@@ -427,5 +474,9 @@ tuned over a small grid (8 configs, 6 epochs) on CPU.
 
 ## GenAI disclosure
 
-Parts of the code were drafted with an AI assistant and then reviewed, run and verified by the
-author. All results in this report come from the executed notebook (`Assignment1.ipynb`).
+An AI assistant drafted the code scaffolding (the `data/split/models/metrics` modules), the
+notebook structure, the plotting code and this report's text. The author reviewed the
+implementation, executed the full notebook end-to-end, and every number in this report was
+cross-checked against the executed outputs (leakage proofs, tuning tables, thresholds,
+3-seed benchmark, regime-shift and error-analysis tables). No result was written without an
+executed source.
