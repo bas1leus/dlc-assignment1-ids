@@ -280,10 +280,10 @@ vs threshold, with the chosen threshold 0.572 (FPR ≤ 1% and max F1).*
 
 ## 5. Part D — Benchmark, shift & error analysis (6 pts)
 
-> **Pending: §5.2 and §5.3.** The benchmark below is filled from the executed run
-> (`results/runs_per_seed.csv`, `benchmark_mean_std.csv`). The regime-shift and error-analysis
-> tables will be filled from the same run (`results/shift_results.csv`,
-> `per_class_detection.csv`, `confusion_matrices.png`).
+> **Status.** §5.1 (benchmark) and §5.2 (regime shift) are filled from the executed run.
+> §5.3 is filled except the MLP-vs-HGB disagreement crosstab (Case 3), which is pending.
+> Source files: `results/runs_per_seed.csv`, `benchmark_mean_std.csv`, `shift_results.csv`,
+> `per_class_detection.csv`, `confusion_matrices.png`.
 
 ### 5.1 Multi-seed benchmark (mean ± std over seeds 42, 1024, 2026)
 
@@ -309,18 +309,84 @@ The MLP is ~3.4× faster than HGB at inference on large batches (7.8 vs 26.5 ms/
    seen in training). 2. **Perturbed features:** test flows with rate/timing features rescaled
    (×0.5, ×2) plus 5% multiplicative noise. Frozen thresholds throughout.
 
-| Slice | LogReg ΔPR-AUC | HGB ΔPR-AUC | MLP ΔPR-AUC |
+**PR-AUC and ΔPR-AUC vs clean test** (mean over seeds 42, 1024, 2026):
+
+| Slice | LogReg PR-AUC (Δ) | HGB PR-AUC (Δ) | MLP PR-AUC (Δ) |
 |---|---|---|---|
-| unseen DDoS | pending | pending | pending |
-| rate ×0.5 | pending | pending | pending |
-| rate ×2.0 | pending | pending | pending |
+| clean test | 0.9375 | 0.9998 | 0.9984 |
+| unseen DDoS | 0.9604 (+0.0229) | 0.9240 (−0.0758) | 0.9510 (−0.0474) |
+| rate ×0.5 | 0.8951 (−0.0425) | 0.9893 (−0.0105) | 0.9977 (−0.0006) |
+| rate ×2.0 | 0.8836 (−0.0539) | 0.9910 (−0.0089) | 0.9978 (−0.0005) |
+
+**Recall / FPR at the frozen threshold** (mean over the same 3 seeds):
+
+| Slice | LogReg | HGB | MLP |
+|---|---|---|---|
+| clean test | 0.8482 / 0.0093 | 0.9970 / 0.0008 | 0.9884 / 0.0012 |
+| unseen DDoS | 0.5542 / 0.0032 | 0.6313 / 0.0060 | 0.4856 ± 0.1541 / 0.0026 |
+| rate ×0.5 | 0.7237 / 0.0091 | 0.8740 / 0.0010 | 0.9859 / 0.0011 |
+| rate ×2.0 | 0.8560 / 0.0231 | 0.9100 / 0.0014 | 0.9833 / 0.0014 |
+
+Three findings:
+
+1. **The MLP is by far the most robust to feature perturbation.** Under rate/timing rescaling
+   its PR-AUC drops by only 0.0005–0.0006 and recall stays ≥0.983, whereas HGB loses ~0.01
+   PR-AUC and its recall falls to 0.874 (×0.5) / 0.910 (×2.0). LogReg degrades most
+   (ΔPR-AUC −0.0425 / −0.0539) and its FPR jumps to 0.0231 at ×2.0.
+2. **The unseen DDoS capture is the hard regime for all models.** At the frozen thresholds,
+   recall on the held-out capture is only 0.6313 (HGB), 0.5542 (LogReg) and 0.4856 ± 0.1541
+   (MLP, high seed variance), with macro F1 0.7836 / 0.7382 / 0.6921 respectively. FPR stays
+   low (≤0.006), so the models stay conservative but miss 37–51% of the unseen DDoS flows.
+3. **LogReg's PR-AUC *increase* on unseen DDoS (+0.0229) is a prevalence artefact, not better
+   detection.** The shift slice is 57.85% attacks (vs 8.06% in test), which mechanically raises
+   PR-AUC; its recall on that slice is 0.5542, below HGB. Recall/FPR are the meaningful
+   comparison across slices with different class prevalence.
 
 ### 5.3 Error analysis
 
-- Confusion matrices for all three models (see `results/confusion_matrices.png`) — pending.
-- Per-attack recall (`results/per_class_detection.csv`) — pending.
-- Three concrete cases examined: rare attacks missed as BENIGN, benign bursts flagged as
-  attack, and MLP-vs-HGB disagreements (see notebook) — pending.
+**Confusion matrices on Test (seed 42, frozen thresholds):**
+
+| Model | Threshold | TN | FP | FN | TP | Recall | FPR |
+|---|---|---|---|---|---|---|---|
+| LogReg | 0.8918 | 275,658 | 2,595 | 3,703 | 20,694 | 0.8482 | 0.0093 |
+| HGB | 0.3556 | 278,070 | 183 | 57 | 24,340 | 0.9977 | 0.0007 |
+| MLP | 0.5719 | 277,972 | 281 | 205 | 24,192 | 0.9916 | 0.0010 |
+
+![Confusion matrices on Test](results/confusion_matrices.png)
+
+*Figure 5 — Test confusion matrices for the three seed-42 models.*
+
+**Per-attack detection rate on Test (seed 42):**
+
+| Attack type | Support | LogReg | HGB | MLP |
+|---|---|---|---|---|
+| Infiltration | 6 | 0.0000 | 0.5000 | 0.5000 |
+| Bot | 52 | 0.0000 | 0.9808 | 0.8269 |
+| PortScan | 52 | 0.0000 | 1.0000 | 1.0000 |
+| Web Attack – Brute Force | 179 | 0.0000 | 0.9832 | 0.9497 |
+| SSH-Patator | 226 | 0.0841 | 1.0000 | 0.9823 |
+| DoS slowloris | 355 | 0.7859 | 0.9972 | 0.8676 |
+| FTP-Patator | 464 | 0.4159 | 1.0000 | 1.0000 |
+| DoS GoldenEye | 1,368 | 0.6857 | 0.9868 | 0.9832 |
+| DoS Hulk | 21,695 | 0.8880 | 0.9986 | 0.9949 |
+
+(The `BENIGN` row of `results/per_class_detection.csv` is the false-alarm rate: LogReg 0.009326,
+HGB 0.000658, MLP 0.001010.)
+
+**Case 1 — Rare / low-support attacks missed as BENIGN.** At its FPR ≤ 1% operating point,
+LogReg completely misses Infiltration (0/6), Bot (0/52), PortScan (0/52) and Web Attack –
+Brute Force (0/179), and detects only 8.4% of SSH-Patator and 41.6% of FTP-Patator: its strong
+overall PR-AUC hides a per-class failure on non-DoS attacks. HGB detects almost all of them
+(only 3/6 Infiltration and 1/52 Bot missed). The MLP sits between: 50% Infiltration, 82.7% Bot,
+86.8% DoS slowloris and 95.0% Brute Force, which accounts for its 205 FN vs 57 for HGB.
+
+**Case 2 — Benign flows causing false alarms.** LogReg raises 2,595 false alarms
+(FPR 0.9326%), the MLP 281 (0.1010%) and HGB only 183 (0.0658%). The notebook profiles the
+highest-scoring benign flows against train benign/attack medians (Part D.3, Case 2) to show
+which flow features drive these false positives.
+
+**Case 3 — MLP and HGB disagree.** Pending: the label × "who is right" crosstab and feature
+profiles are produced in the notebook (Part D.3, Case 3) and will be added here.
 
 ---
 
@@ -331,7 +397,13 @@ Test-set results (3 seeds): the tuned gradient-boosted tree is the strongest mod
 macro F1 0.9932) with ~3.4× faster batch inference, and logistic regression saturates around
 0.9375. A leak-free block split is essential for methodological validity: it keeps the test set
 in-distribution and leaves a separate held-out DDoS capture for the regime-shift test.
-Shift and error-analysis conclusions will be added from the same executed run.
+
+The shift test adds an important qualification: the MLP is the most robust to rate/timing
+perturbations (ΔPR-AUC ≤ 0.0006, recall ≥ 0.983), while on the completely unseen DDoS capture
+all models lose recall (0.49–0.63 at frozen thresholds, HGB best) — near-perfect
+in-distribution scores do not transfer to a new attack regime. LogReg is not competitive at a
+1% FPR operating point despite a respectable PR-AUC, because it misses whole attack families
+(Bot, PortScan, web attacks).
 
 **Limitations:** single dataset; the rarest attack classes are too small and some are absent
 from validation/test due to the group split (e.g. Heartbleed only 11 rows in validation, SQL
@@ -342,4 +414,4 @@ tuned over a small grid (8 configs, 6 epochs) on CPU.
 
 Parts of the code were drafted with an AI assistant and then reviewed, run and verified by the
 author. All results in this report come from the executed notebook (`Assignment1.ipynb`);
-Part D.2–D.3 are marked pending until their outputs are added.
+only the Part D.3 Case-3 disagreement crosstab is still pending.
