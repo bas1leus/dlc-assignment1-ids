@@ -34,6 +34,9 @@ Logistic Regression saturates at 0.9375.
 - **Primary metric:** PR-AUC (attacks are the minority class).
 - **Tech:** Python 3, PyTorch 2.14.1 (CPU), scikit-learn 1.10, pandas, NumPy,
   matplotlib/seaborn. Runtime is CPU-only (`GPU False`).
+- **Hardware (executed run):** Intel Xeon CPU @ 2.20 GHz, 2 vCPUs (1 core/socket,
+  2 threads/core), 12 GiB RAM, CPU-only; `torch.get_num_threads() = 1` — which explains the
+  long CPU training times reported in Parts B–D.
 
 ---
 
