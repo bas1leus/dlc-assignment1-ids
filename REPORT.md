@@ -4,8 +4,8 @@
 
 > **Report status.** Parts A–C (and the Part C validation results) are filled from the executed
 > `Assignment1.ipynb` outputs. Part D (3-seed test benchmark, regime-shift table and error cases)
-> is marked **pending** — the executed run reached Part D.1; those tables will be filled from the
-> completed notebook run.
+> is marked **pending** — the pasted execution covers Parts A–C, while Part D.1–D.3 have no
+> outputs yet; those tables will be filled from the completed notebook run.
 
 ## Abstract
 
@@ -123,7 +123,7 @@ all attack types from validation/test:
 | Web Attack – SQL Injection | 21 | 0 | 0 |
 | Web Attack – XSS | 652 | 0 | 0 |
 
-The stratified block split keeps most attack families in every split, though the rarest
+The block-group split keeps most attack families in every split, though the rarest
 classes are still absent from some splits (per-class counts): `DoS Slowhttptest` 5,228/0/0,
 `Web Attack – SQL Injection` 21/0/0, `Heartbleed` 0/11/0, `Web Attack – XSS` 545/107/0,
 `Bot` 1,030/334/52, `PortScan` 1,748/51/52, `Infiltration` 25/5/6. This is stated as a
@@ -139,14 +139,15 @@ are near chance (`Fwd URG Flags` 0.5000, `RST Flag Count` 0.5002, `ECE Flag Coun
 No feature reached the near-perfect shortcut threshold (AUC ≥ 0.98), so **all 64 features
 were kept, flagged: []**.
 
-On a 200k-row sample of train, the highest-collinearity pairs (|ρ| ≥ 0.99) are: `ECE Flag
+On a 200k-row sample of train, the top collinearity pairs (|ρ| ≥ 0.99) include: `ECE Flag
 Count` / `RST Flag Count` 1.0000, `Total Length of Fwd Packets` / `Subflow Fwd Bytes` 1.0000,
 `Avg Fwd Segment Size` / `Fwd Packet Length Mean` 1.0000, `Total Length of Bwd Packets` /
 `Subflow Bwd Bytes` 1.0000, `Avg Bwd Segment Size` / `Bwd Packet Length Mean` 1.0000,
 `Fwd IAT Total` / `Flow Duration` 0.9986, `Fwd IAT Max` / `Flow IAT Max` 0.9984,
 `Packet Length Mean` / `Average Packet Size` 0.9980, `Total Fwd Packets` / `Total Backward
-Packets` 0.9978, `Idle Mean` / `Idle Min` 0.9963, `Idle Max` / `Idle Mean` 0.9956. They are
-retained because none is an exact column duplicate after cleaning.
+Packets` 0.9978, `Idle Mean` / `Idle Min` 0.9963, `Idle Max` / `Idle Mean` 0.9956,
+`Subflow Bwd Bytes` / `Total Fwd Packets` 0.9936, `Total Length of Bwd Packets` / `Total Fwd
+Packets` 0.9936. They are retained because none is an exact column duplicate after cleaning.
 
 **Leakage demo (same HGB-100 model, same features):** random-row split test PR-AUC
 **0.9995** vs block-group split **0.9991**. The gap is small here because aggressive
