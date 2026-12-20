@@ -1,0 +1,3 @@
+max_depth,learning_rate,min_samples_leaf,l2_regularization,val_PR-AUC,train_s
+6,0.05,20,1.0,0.999631,68.85
+6,0.05,100,1.0,0.999611,72.15

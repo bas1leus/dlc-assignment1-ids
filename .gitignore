@@ -1,0 +1,8 @@
+# data: downloaded by scripts/download_data.py / the notebook, not committed
+data/raw/*
+cic_ids2017/
+!data/raw/.gitkeep
+
+__pycache__/
+.ipynb_checkpoints/
+*.pyc
